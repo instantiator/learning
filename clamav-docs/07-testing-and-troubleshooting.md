@@ -257,6 +257,27 @@ sudo brew services restart clamav
 - Check the job is registered: `sudo launchctl print system/com.clamav.weekly-scan`
 - Check the script is executable: `ls -l /opt/homebrew/etc/clamav/scripts/weekly-scan.sh`
 
+### The weekly scan finishes with exit code 2
+
+`clamscan` returns `2` if it couldn't read even one file, even when nothing
+was infected. Look at the `-- Errors --` list at the end of
+`last-scan-summary.txt`:
+
+- **Lots of errors, or `clamscan` itself listed** — Full Disk Access was
+  probably lost in a `brew upgrade clamav`, because the grant is stored against
+  the versioned Cellar path. Add `readlink -f /opt/homebrew/bin/clamscan` to
+  Full Disk Access again (chapter 03).
+- **A few errors under macOS system paths** — exclude them in
+  `weekly-scan.sh` (see "About the excludes" in chapter 03). Before Dec 2026,
+  the script used `--infected`, which hides these lines. Every weekly run then
+  exited `2` with 27–258 errors and nothing in the log to explain them. Most
+  of the errors were swap files under `/System/Volumes/VM`.
+- **One of your own files** (seen: a `.jpeg` in `~/Downloads` that your
+  account can read but root can't, probably because of a `com.apple.macl`
+  attribute added by the app that saved it) — scan it yourself with
+  `clamscan <file>`. If it's clean, you can copy it without its attributes,
+  which should let root read it: `cat <file> > <file>.new && mv <file>.new <file>`.
+
 ### Notifications don't appear
 
 - Confirm the alert scripts are executable and end with the `osascript`

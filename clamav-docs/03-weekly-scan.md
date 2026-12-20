@@ -108,19 +108,22 @@ notify "Weekly scan started${MANUAL:+ (manual)}."
 # caffeinate -s keeps the Mac awake until clamscan exits, but only while on
 # mains power, so a scan paused on battery doesn't drain it.
 # /System/Volumes/Data holds the same files as /Users, /opt, /private etc.
-# (firmlinks), so excluding it stops everything being scanned twice.
+# (firmlinks), so excluding /System/Volumes stops everything being scanned
+# twice. Its other volumes (swap, Update, xarts...) are unreadable even by root.
+# No --infected: it hides the "Access denied" lines too, so an exit code 2
+# could not be explained. Clean files are filtered out of the log below.
 # --phishing-scan-urls=no turns off the link-spoofing heuristic, which flags
 # cached mail (e.g. Thunderbird folders) that the mail client just downloads
 # again. Attachments are still checked against virus signatures.
 /usr/bin/caffeinate -s /opt/homebrew/bin/clamscan \
   --recursive \
-  --infected \
   --phishing-scan-urls=no \
   --log="$RUNLOG" \
   --move="$QUARANTINE" \
   --exclude-dir=^/dev \
-  --exclude-dir=^/System/Volumes/Preboot \
-  --exclude-dir=^/System/Volumes/Data \
+  --exclude-dir=^/System/Volumes \
+  --exclude='^/private/var/db/SystemKey$' \
+  --exclude-dir='^/Users/[^/]+/Library/(Metadata|Biome|DuetExpertCenter|Daemon Containers)' \
   --exclude-dir=^/Volumes \
   --exclude-dir=^/net \
   --exclude-dir=^/home \
@@ -147,7 +150,7 @@ EXIT_CODE=$?
 
 {
   echo "===== Weekly scan finished: $(date) (exit code: $EXIT_CODE) ====="
-  cat "$RUNLOG"
+  grep -vE ': (OK|Empty file|Symbolic link|Excluded)$' "$RUNLOG"
 } >> "$LOG"
 
 # Write the summary file. The watchdog in chapter 06 reads this file's age.
@@ -160,6 +163,9 @@ EXIT_CODE=$?
   echo
   echo "-- Infected files --"
   grep "FOUND" "$RUNLOG" || echo "  (none)"
+  echo
+  echo "-- Errors (files that couldn't be read) --"
+  grep -E ": (Access denied|Can't open directory\.)$|ERROR" "$RUNLOG" || echo "  (none)"
 } > "$SUMMARY"
 
 COUNT=$(grep -c "FOUND" "$RUNLOG")
@@ -196,15 +202,34 @@ rmdir "$QUARANTINE" 2>/dev/null  # only removes it if nothing was quarantined
 > **Full Disk Access:** without it, macOS privacy protection blocks thousands
 > of files under `~/Library/Containers` and the scan exits with code `2`. Grant
 > it in **System Settings → Privacy & Security → Full Disk Access**: press `+`,
-> press `⌘⇧G`, and add `/opt/homebrew/bin/clamscan`.
+> press `⌘⇧G`, and add `/opt/homebrew/bin/clamscan`. macOS stores the grant
+> against the real file, `/opt/homebrew/Cellar/clamav/<version>/bin/clamscan`,
+> so **grant it again after every `brew upgrade clamav`** (check the version
+> with `readlink -f /opt/homebrew/bin/clamscan`).
+
+> **Exit code 2 and the error list:** `clamscan` returns `2` if it couldn't
+> read even one file, even when nothing was infected. Some files can't be read
+> by root even with Full Disk Access, so the script skips them (see the
+> excludes below). Any files it still couldn't read are listed under
+> `-- Errors --` in the summary file. Don't use `--infected` here: it hides
+> those lines as well as the clean ones, and the log then shows a total error
+> count with no explanation. The temporary log in `/tmp` lists every file
+> (a few hundred MB). Only the interesting lines are added to `weekly-scan.log`.
 
 > **About the excludes:** we skip `/dev` (device files aren't scanable and
 > produce noise), the quarantine folder (so we don't re-scan things we already
 > moved), ClamAV's own database, and its own logs. We also skip
-> `/System/Volumes/Data`. On macOS, `/Users`, `/opt`, `/private` and so on are
-> *firmlinks* into that volume, so without this exclude every file is scanned
-> twice, once under each path. The quarantine exclude matches both paths in
-> case one is ever reached through the long form. We also skip `/Volumes`,
+> `/System/Volumes`. On macOS, `/Users`, `/opt`, `/private` and so on are
+> *firmlinks* into `/System/Volumes/Data`, so without this exclude every file
+> is scanned twice, once under each path. The quarantine exclude matches both
+> paths in case one is ever reached through the long form. The other volumes
+> there are macOS internals that root can't read even with Full Disk Access:
+> the swap files in `VM` (their number changes, so the error count changed
+> from week to week), `xarts`, `Hardware`, `Update` and `Preboot`.
+> `/private/var/db/SystemKey` is protected the same way. In each user's
+> `~/Library`, `Metadata` (Spotlight), `Biome`, `DuetExpertCenter` and
+> `Daemon Containers` are Apple's own databases. They're encrypted while the
+> Mac is locked, which it is overnight, so they're skipped too. We also skip `/Volumes`,
 > `/net` and `/home` — the places macOS mounts external drives, disk images
 > and network shares (SMB/NFS) — so a slow or unreachable network share can't
 > stall the overnight scan for hours. Everything else on the internal disk is
@@ -354,13 +379,18 @@ Infected files: 0
 
 -- Infected files --
   (none)
+
+-- Errors (files that couldn't be read) --
+  (none)
 ```
 
 - `Infected files: 0` — clean.
 - `Infected files: 2` and a list of `FOUND` lines — go to
   [04-quarantine.md](04-quarantine.md) to review what was moved.
-- `Exit code: 2` or a missing summary file — something went wrong; see
+- `Exit code: 2` — some files couldn't be read. They're listed under
+  `-- Errors --`, and the scan of everything else still counts. See
   [07-testing-and-troubleshooting.md](07-testing-and-troubleshooting.md).
+- A missing summary file — the scan never finished; see chapter 07.
 
 ## Customising it
 
